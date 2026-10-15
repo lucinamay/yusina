@@ -515,6 +515,139 @@ def plotly_panel(ax):
     ax.imshow(plt.imread(io.BytesIO(png))); ax.axis("off")
 
 
+def datashader_panel(ax):
+    import polars as pl
+    rng = np.random.default_rng(0)
+    n = 1_000_000
+    centre = rng.choice(3, n)
+    lf = pl.LazyFrame({"x": rng.normal(centre * 2.0, 0.6 + 0.3 * centre), "y": rng.normal(centre % 2, 0.5)})
+    (x0, x1), (y0, y1) = backends._extent(lf, "x", "y")
+    ax.imshow(backends.shade_points(lf, "x", "y", width=430, height=350).to_pil(), extent=(x0, x1, y0, y1), aspect="auto")
+    ax.set_title("datashader: 1e6 points")
+
+
+def datashader_heatmap(ax):
+    import polars as pl
+    n = 300
+    r, c = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    lf = pl.LazyFrame({"r": r.ravel(), "c": c.ravel(), "v": np.abs(r - c).ravel() ** 0.5 + np.random.default_rng(1).normal(0, 0.5, n * n)})
+    ax.imshow(backends.shade_heatmap(lf, "r", "c", "v").to_pil(), aspect="auto")
+    ax.set_title("datashader: 300x300 mean")
+
+
+# -------------------------------------------------------------- plotnine ----
+# Grammar-of-graphics plots matplotlib/seaborn lack or need manual work for
+# (kde colouring, statsmodels fits, gridspec). All on plotnine's bundled data.
+def _gg(ax, p, size=(4.3, 3.5), **theme_kw):
+    """Add the register theme, the panel's figure size and *theme_kw* to ggplot *p*, draw, paste into *ax*.
+    ``theme_yusina`` is a complete theme, so per-panel theme tweaks go after it via *theme_kw*."""
+    from plotnine import theme
+    _paste(ax, (p + backends.theme_yusina(1.0, _REGISTER[0]) + theme(figure_size=size, **theme_kw)).draw())
+
+
+def gg_sina(ax):
+    """geom_violin + geom_sina: density-shaped jitter per class (mpg hwy by class)."""
+    from plotnine import aes, coord_flip, geom_sina, geom_violin, ggplot, labs
+    from plotnine.data import mpg
+    _gg(ax, ggplot(mpg, aes("class", "hwy", fill="class")) + geom_violin(alpha=0.3, color="none")
+        + geom_sina(aes(color="class"), size=1.2) + coord_flip() + labs(title="geom_sina"), legend_position="none")
+
+
+def gg_pointdensity(ax):
+    """geom_pointdensity: scatter coloured by local neighbour count (diamonds carat/price sample)."""
+    from plotnine import (
+        aes,
+        geom_pointdensity,
+        ggplot,
+        labs,
+        scale_color_gradientn,
+        scale_y_log10,
+    )
+    from plotnine.data import diamonds
+
+    from yusina.colours import CMAPS
+    d = diamonds.sample(3000, random_state=0)
+    _gg(ax, ggplot(d, aes("carat", "price")) + geom_pointdensity(size=1) + scale_color_gradientn(CMAPS[t.CMAP][0])
+        + scale_y_log10() + labs(title="geom_pointdensity"))
+
+
+def gg_smooth(ax):
+    """geom_smooth lm with se band per drv, faceted by year (mpg displ/hwy)."""
+    from plotnine import aes, facet_wrap, geom_point, geom_smooth, ggplot, labs
+    from plotnine.data import mpg
+    _gg(ax, ggplot(mpg, aes("displ", "hwy", color="drv", fill="drv")) + geom_point(size=1, alpha=0.5)
+        + geom_smooth(method="lm", alpha=0.2) + facet_wrap("year") + labs(title="geom_smooth + facet_wrap"))
+
+
+def gg_ellipse_hull(ax):
+    """stat_ellipse + stat_hull per species over points (penguins bill length/depth)."""
+    from plotnine import aes, geom_point, ggplot, labs, stat_ellipse, stat_hull
+    from plotnine.data import penguins
+    _gg(ax, ggplot(penguins.dropna(), aes("bill_length_mm", "bill_depth_mm", color="species")) + geom_point(size=1, alpha=0.5)
+        + stat_ellipse() + stat_hull(linetype="dashed", size=0.5) + labs(title="stat_ellipse + stat_hull"))
+
+
+def gg_quantile(ax):
+    """geom_quantile at q=0.1/0.5/0.9 on skewed data (diamonds carat/price)."""
+    from plotnine import aes, geom_point, geom_quantile, ggplot, labs
+    from plotnine.data import diamonds
+    d = diamonds.sample(3000, random_state=0)
+    _gg(ax, ggplot(d, aes("carat", "price")) + geom_point(size=0.5, alpha=0.2, color=t.RULE)
+        + geom_quantile(quantiles=(0.1, 0.5, 0.9), formula="y ~ x + I(x**2)", color=_cycle()[0]) + labs(title="geom_quantile"))
+
+
+def gg_qq(ax):
+    """geom_qq + geom_qq_line per group (penguins body mass by species)."""
+    from plotnine import aes, geom_qq, geom_qq_line, ggplot, labs
+    from plotnine.data import penguins
+    _gg(ax, ggplot(penguins.dropna(), aes(sample="body_mass_g", color="species")) + geom_qq(size=1) + geom_qq_line()
+        + labs(title="geom_qq + geom_qq_line"))
+
+
+def gg_dotplot(ax):
+    """geom_dotplot stacked bins, dodged by group (mpg cty by drv)."""
+    from plotnine import aes, element_blank, geom_dotplot, ggplot, labs
+    from plotnine.data import mpg
+    _gg(ax, ggplot(mpg, aes("cty", fill="drv")) + geom_dotplot(binwidth=1, stackgroups=True, color="none", dotsize=0.7)
+        + labs(title="geom_dotplot", y=""), axis_text_y=element_blank(), axis_ticks_major_y=element_blank())
+
+
+def gg_summary(ax):
+    """stat_summary mean_cl_boot as geom_pointrange, position_dodge (mpg hwy by class x drv)."""
+    from plotnine import aes, ggplot, labs, position_dodge, stat_summary
+    from plotnine.data import mpg
+    _gg(ax, ggplot(mpg, aes("class", "hwy", color="drv")) + stat_summary(fun_data="mean_cl_boot", geom="pointrange", position=position_dodge(width=0.5))
+        + labs(title="stat_summary mean_cl_boot"))
+
+
+def gg_facet_grid(ax):
+    """facet_grid drv ~ year with free y scales and label_both strips (mpg)."""
+    from plotnine import aes, facet_grid, geom_point, ggplot, labs
+    from plotnine.data import mpg
+    _gg(ax, ggplot(mpg, aes("displ", "hwy", color="drv")) + geom_point(size=1)
+        + facet_grid("drv ~ year", labeller="label_both", scales="free_y") + labs(title="facet_grid"), legend_position="none")
+
+
+def gg_compose(ax):
+    """Beside/Stack composition: (scatter | boxplot) / density, patchwork-style."""
+    from plotnine import (
+        aes,
+        geom_boxplot,
+        geom_density,
+        geom_point,
+        ggplot,
+        labs,
+        theme,
+    )
+    from plotnine.data import penguins
+    d = penguins.dropna()
+    look = backends.theme_yusina(1.0, _REGISTER[0]) + theme(legend_position="none")
+    p1 = ggplot(d, aes("flipper_length_mm", "body_mass_g", color="species")) + geom_point(size=1) + labs(title="p1 | p2") + look
+    p2 = ggplot(d, aes("species", "body_mass_g", fill="species")) + geom_boxplot() + look
+    p3 = ggplot(d, aes("body_mass_g", fill="species")) + geom_density(alpha=0.4, color="none") + labs(title="/ p3") + look
+    _paste(ax, ((p1 | p2) / p3 + theme(figure_size=(4.3, 3.5))).draw())
+
+
 _REGISTER = [t.DEFAULT_REGISTER]  # current register for panels that build their own look (plotnine, plotly)
 PROJECTION = {polar_radar: "polar", scatter3d: "3d"}
 
@@ -526,7 +659,8 @@ FAMILIES = {
     "matrices": [image, heatmap_annot, tri, corr, contours, quiver],
     "composition": [area, stacked_area, stacked_share, polar_radar, inset, broken_log, table_panel],
     "helpers": [joint, scatter3d, sankey],
-    "backends": [plotnine_panel, plotly_panel],
+    "backends": [plotnine_panel, plotly_panel, datashader_panel, datashader_heatmap],
+    "plotnine": [gg_sina, gg_pointdensity, gg_smooth, gg_ellipse_hull, gg_quantile, gg_qq, gg_dotplot, gg_summary, gg_facet_grid, gg_compose],
 }
 PANELS = [lines, scatter, bars, boxes, errorbars, hist, image, area, twin_log]  # overview sheet
 

@@ -115,22 +115,69 @@ def theme_yusina(scale: float | str = 1.0, register: str = t.DEFAULT_REGISTER):
     return look
 
 
-# ------------------------------------------------ datashader / holoviews ----
+# ------------------------------------------------------------- datashader ----
+def _stream_agg(lf: pl.LazyFrame, cvs, x: str, y: str, value: str | None):
+    """Stream ``lf`` through one ``ds.Canvas`` in ``collect_batches`` chunks; the
+    full frame never materialises. Returns ``(count, total)`` xarrays, ``total``
+    the per-pixel sum of *value* (None when no value) with NaN where count == 0."""
+    import datashader as ds
+    import pandas as pd
+
+    cols = [c for c in (x, y, value) if c]
+    count = total = None
+    for batch in lf.select(cols).collect_batches():
+        pdf = pd.DataFrame({c: batch[c].to_numpy() for c in cols})  # to_pandas() needs pyarrow
+        n = cvs.points(pdf, x, y, ds.count())
+        count = n if count is None else count + n
+        if value:
+            s = cvs.points(pdf, x, y, ds.sum(value)).fillna(0)
+            total = s if total is None else total + s
+    if count is None:
+        raise ValueError("empty frame")
+    if total is not None:
+        total = total.where(count > 0)
+    return count, total
+
+
+def _cmap(cmap):
+    return mpl.colormaps[cmap or t.CMAP] if isinstance(cmap or t.CMAP, str) else cmap
+
+
+def _extent(lf: pl.LazyFrame, x: str, y: str) -> tuple[tuple[float, float], tuple[float, float]]:
+    lo_x, hi_x, lo_y, hi_y = lf.select(pl.col(x).min().alias("x0"), pl.col(x).max().alias("x1"),
+                                       pl.col(y).min().alias("y0"), pl.col(y).max().alias("y1")).collect().row(0)
+    return (lo_x, hi_x), (lo_y, hi_y)
+
+
 def shade_points(lf: pl.LazyFrame, x: str, y: str, agg: str | None = None,
                  width: int = 800, height: int = 600, cmap=None):
-    """Rasterise >1e5 points. datashader 0.19 accepts pandas/dask/cuDF only, not
-    polars; this streams ``lf`` in batches (``collect_batches``) through one
-    ``ds.Canvas`` and sums the aggregates, so the full frame never materialises.
-    Returns the shaded image (xarray) or, with holoviews installed, an
-    interactive ``hv.Image`` that re-shades on zoom."""
-    raise NotImplementedError
+    """Rasterise >1e5 points: per-pixel count, or the sum of column *agg*.
+    datashader 0.19 accepts pandas/dask/cuDF only, so ``lf`` is streamed in
+    batches (see ``_stream_agg``). Returns a ``datashader.transfer_functions.Image``
+    (xarray RGBA; ``.to_pil()`` for matplotlib ``imshow``) in the register cmap."""
+    import datashader as ds
+    import datashader.transfer_functions as tf
+
+    x_range, y_range = _extent(lf, x, y)
+    cvs = ds.Canvas(plot_width=width, plot_height=height, x_range=x_range, y_range=y_range)
+    count, total = _stream_agg(lf, cvs, x, y, agg)
+    return tf.shade(total if agg else count, cmap=_cmap(cmap))
 
 
 def shade_heatmap(lf: pl.LazyFrame, row: str, col: str, value: str,
                   agg: str = "mean", cmap=None):
-    """Same streaming path for dense matrices (e.g. pairwise distances):
-    aggregate per batch, return an ``hv.Image`` / ``hv.HeatMap``."""
-    raise NotImplementedError
+    """Same streaming path for dense long-form matrices (e.g. pairwise distances):
+    integer *row*/*col* indices, one pixel per cell, *agg* in mean/sum/count."""
+    import datashader as ds
+    import datashader.transfer_functions as tf
+
+    (_, n_col), (_, n_row) = _extent(lf, col, row)
+    cvs = ds.Canvas(plot_width=int(n_col) + 1, plot_height=int(n_row) + 1,
+                    x_range=(-0.5, n_col + 0.5), y_range=(-0.5, n_row + 0.5))
+    count, total = _stream_agg(lf, cvs, col, row, value)
+    assert total is not None
+    cell = {"mean": total / count, "sum": total, "count": count}[agg]
+    return tf.shade(cell, cmap=_cmap(cmap), how="linear")
 
 
 # ---------------------------------------------------------- protein viewers ----
