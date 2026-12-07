@@ -15,7 +15,7 @@ maintainers =[{name = "Lucina-May Nollen"}]
 
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "License ::  MIT License",
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -35,6 +35,9 @@ plotly = ["kaleido>=0.2"]
 plotnine = ["plotnine>=0.13"]
 shade = ["datashader>=0.16", "holoviews>=1.18", "hvplot>=0.10"]
 protein = ["py3Dmol>=2.0"]
+orbitals = [
+    "scikit-image>=0.25.2",
+]
 
 [project.urls]
 "homepage" = "https://github.com/lucinamay/yusina"
